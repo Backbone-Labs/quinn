@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use rand::{Rng, SeedableRng};
 
-use crate::congestion::ControllerMetrics;
 use crate::congestion::bbr::bw_estimation::BandwidthEstimation;
 use crate::congestion::bbr::min_max::MinMax;
+use crate::congestion::{BandwidthEstimate, ControllerMetrics};
 use crate::connection::RttEstimator;
 use crate::{Duration, Instant};
 
@@ -490,6 +490,10 @@ impl Controller for Bbr {
         self.cwnd
     }
 
+    fn bandwidth_estimate(&self) -> Option<BandwidthEstimate> {
+        BandwidthEstimate::from_bytes_per_second(self.max_bandwidth.get_estimate())
+    }
+
     fn metrics(&self) -> ControllerMetrics {
         ControllerMetrics {
             congestion_window: self.window(),
@@ -648,3 +652,43 @@ const K_MAX_INITIAL_CONGESTION_WINDOW: u64 = 200;
 
 const PROBE_RTT_BASED_ON_BDP: bool = true;
 const DRAIN_TO_TARGET: bool = true;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bandwidth_estimate_is_unavailable_until_sampled_and_read_only() {
+        let mut bbr = Bbr::new(Arc::new(BbrConfig::default()), BASE_DATAGRAM_SIZE as u16);
+        assert_eq!(bbr.bandwidth_estimate(), None);
+
+        let start = Instant::now();
+        bbr.max_bandwidth.on_sent(start, BASE_DATAGRAM_SIZE);
+        bbr.max_bandwidth
+            .on_sent(start + Duration::from_millis(1), BASE_DATAGRAM_SIZE);
+        bbr.max_bandwidth.on_ack(
+            start + Duration::from_millis(2),
+            start,
+            BASE_DATAGRAM_SIZE,
+            0,
+            false,
+        );
+        bbr.max_bandwidth
+            .on_sent(start + Duration::from_millis(2), BASE_DATAGRAM_SIZE);
+        bbr.max_bandwidth.on_ack(
+            start + Duration::from_millis(3),
+            start + Duration::from_millis(1),
+            BASE_DATAGRAM_SIZE,
+            0,
+            false,
+        );
+
+        let window_before = bbr.window();
+        let pacing_rate_before = bbr.pacing_rate;
+        let estimate = bbr.bandwidth_estimate().unwrap();
+
+        assert_eq!(estimate.as_bytes_per_second(), 1_200_000);
+        assert_eq!(bbr.window(), window_before);
+        assert_eq!(bbr.pacing_rate, pacing_rate_before);
+    }
+}

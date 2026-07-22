@@ -13,6 +13,31 @@ pub use bbr::{Bbr, BbrConfig};
 pub use cubic::{Cubic, CubicConfig};
 pub use new_reno::{NewReno, NewRenoConfig};
 
+/// An application-readable congestion-controller bandwidth estimate.
+///
+/// Values are expressed in payload bytes per second. An estimate is only
+/// available after the controller has collected a non-zero sample. Controllers
+/// that do not maintain a bandwidth model return [`None`] from
+/// [`Controller::bandwidth_estimate`].
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub struct BandwidthEstimate(u64);
+
+impl BandwidthEstimate {
+    /// Construct an estimate from a non-zero number of payload bytes per second.
+    pub const fn from_bytes_per_second(bytes_per_second: u64) -> Option<Self> {
+        if bytes_per_second == 0 {
+            None
+        } else {
+            Some(Self(bytes_per_second))
+        }
+    }
+
+    /// Return the estimate in payload bytes per second.
+    pub const fn as_bytes_per_second(self) -> u64 {
+        self.0
+    }
+}
+
 /// Common interface for different congestion controllers
 pub trait Controller: Send + Sync {
     /// One or more packets were just sent
@@ -64,6 +89,15 @@ pub trait Controller: Send + Sync {
 
     /// Number of ack-eliciting bytes that may be in flight
     fn window(&self) -> u64;
+
+    /// Return the controller's current bandwidth estimate, if available.
+    ///
+    /// Implementations update this value as part of their existing congestion
+    /// feedback processing. Calling this method is read-only and does not advance
+    /// or otherwise alter the controller.
+    fn bandwidth_estimate(&self) -> Option<BandwidthEstimate> {
+        None
+    }
 
     /// Retrieve implementation-specific metrics used to populate `qlog` traces when they are enabled
     fn metrics(&self) -> ControllerMetrics {
