@@ -23,7 +23,7 @@ pub use new_reno::{NewReno, NewRenoConfig};
 pub struct BandwidthEstimate(u64);
 
 impl BandwidthEstimate {
-    /// Construct an estimate from a non-zero number of payload bytes per second.
+    /// Construct an estimate from payload bytes per second, or [`None`] when zero.
     pub const fn from_bytes_per_second(bytes_per_second: u64) -> Option<Self> {
         if bytes_per_second == 0 {
             None

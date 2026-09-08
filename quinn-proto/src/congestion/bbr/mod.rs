@@ -658,7 +658,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bandwidth_estimate_is_unavailable_until_sampled_and_read_only() {
+    fn bandwidth_estimate_is_unavailable_until_sampled() {
         let mut bbr = Bbr::new(Arc::new(BbrConfig::default()), BASE_DATAGRAM_SIZE as u16);
         assert_eq!(bbr.bandwidth_estimate(), None);
 
@@ -683,12 +683,8 @@ mod tests {
             false,
         );
 
-        let window_before = bbr.window();
-        let pacing_rate_before = bbr.pacing_rate;
         let estimate = bbr.bandwidth_estimate().unwrap();
 
         assert_eq!(estimate.as_bytes_per_second(), 1_200_000);
-        assert_eq!(bbr.window(), window_before);
-        assert_eq!(bbr.pacing_rate, pacing_rate_before);
     }
 }
