@@ -13,6 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # vmactions syncs $HOME/work into the VM and runs prepare/run from
+  # $GITHUB_WORKSPACE, but Blacksmith runners keep the workspace under
+  # $HOME/_work. Expose the workspace at $HOME/work so the sync finds it, and
+  # run the build over ssh from the synced path instead of prepare/run.
   test-freebsd:
   # see https://github.com/actions/runner/issues/385
   # use https://github.com/vmactions/freebsd-vm for now
@@ -20,29 +24,30 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - uses: useblacksmith/checkout@v1
-      - name: test on freebsd
+      - run: ln -sfn "$(dirname "$RUNNER_WORKSPACE")" "$HOME/work"
+      - name: start freebsd VM
         uses: vmactions/freebsd-vm@v1
         with:
-          usesh: true
           mem: 4096
           copyback: false
-          prepare: |
-            pkg install -y curl
-            curl https://sh.rustup.rs -sSf --output rustup.sh
-            sh rustup.sh -y --profile minimal --default-toolchain stable
-          run: |
-            export PATH="$HOME/.cargo/bin:$PATH"
-            echo "===== rustc --version ====="
-            rustc --version
-            echo "===== freebsd-version ====="
-            freebsd-version
+      - name: test on freebsd
+        run: |
+          ssh freebsd 'cat > /tmp/ci.sh' <<'EOF'
+          set -eu
+          cd "$1"
+          pkg install -y curl
+          curl https://sh.rustup.rs -sSf --output rustup.sh
+          sh rustup.sh -y --profile minimal --default-toolchain stable
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "===== rustc --version ====="
+          rustc --version
+          echo "===== freebsd-version ====="
+          freebsd-version
 
-            cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          EOF
+          ssh freebsd sh /tmp/ci.sh "$HOME/work/${GITHUB_WORKSPACE#"$(dirname "$RUNNER_WORKSPACE")"/}" < /dev/null
 
-  # vmactions syncs $HOME/work into the VM and runs prepare/run from
-  # $GITHUB_WORKSPACE, but Blacksmith runners keep the workspace under
-  # $HOME/_work. Expose the workspace at $HOME/work so the sync finds it, and
-  # run the build over ssh from the synced path instead of prepare/run.
   test-solaris:
     name: test on solaris
     runs-on: blacksmith-4vcpu-ubuntu-2604
