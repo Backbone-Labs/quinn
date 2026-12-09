@@ -13,84 +13,103 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # vmactions syncs $HOME/work into the VM and runs prepare/run from
+  # $GITHUB_WORKSPACE, but Blacksmith runners keep the workspace under
+  # $HOME/_work. Expose the workspace at $HOME/work so the sync finds it, and
+  # run the build over ssh from the synced path instead of prepare/run.
   test-freebsd:
   # see https://github.com/actions/runner/issues/385
   # use https://github.com/vmactions/freebsd-vm for now
     name: test on freebsd
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
-      - name: test on freebsd
+      - uses: useblacksmith/checkout@v1
+      - run: ln -sfn "$(dirname "$RUNNER_WORKSPACE")" "$HOME/work"
+      - name: start freebsd VM
         uses: vmactions/freebsd-vm@v1
         with:
-          usesh: true
           mem: 4096
           copyback: false
-          prepare: |
-            pkg install -y curl
-            curl https://sh.rustup.rs -sSf --output rustup.sh
-            sh rustup.sh -y --profile minimal --default-toolchain stable
-          run: |
-            export PATH="$HOME/.cargo/bin:$PATH"
-            echo "===== rustc --version ====="
-            rustc --version
-            echo "===== freebsd-version ====="
-            freebsd-version
+      - name: test on freebsd
+        run: |
+          ssh freebsd 'cat > /tmp/ci.sh' <<'EOF'
+          set -eu
+          cd "$1"
+          pkg install -y curl
+          curl https://sh.rustup.rs -sSf --output rustup.sh
+          sh rustup.sh -y --profile minimal --default-toolchain stable
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "===== rustc --version ====="
+          rustc --version
+          echo "===== freebsd-version ====="
+          freebsd-version
 
-            cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          EOF
+          ssh freebsd sh /tmp/ci.sh "$HOME/work/${GITHUB_WORKSPACE#"$(dirname "$RUNNER_WORKSPACE")"/}" < /dev/null
 
   test-solaris:
     name: test on solaris
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
-      - name: test on Solaris
+      - uses: useblacksmith/checkout@v1
+      - run: ln -sfn "$(dirname "$RUNNER_WORKSPACE")" "$HOME/work"
+      - name: start Solaris VM
         uses: vmactions/solaris-vm@v1
         with:
           release: "11.4-gcc"
-          usesh: true
           mem: 4096
           copyback: false
-          prepare: |
-            source <(curl -s https://raw.githubusercontent.com/psumbera/solaris-rust/refs/heads/main/sh.rust-web-install)
-            echo "~~~~ rustc --version ~~~~"
-            rustc --version
-            echo "~~~~ Solaris-version ~~~~"
-            uname -a
+      - name: test on Solaris
+        run: |
+          ssh solaris 'cat > /tmp/ci.sh' <<'EOF'
+          set -eu
+          cd "$1"
+          source <(curl -s https://raw.githubusercontent.com/psumbera/solaris-rust/refs/heads/main/sh.rust-web-install)
+          echo "~~~~ rustc --version ~~~~"
+          rustc --version
+          echo "~~~~ Solaris-version ~~~~"
+          uname -a
+          export PATH=$HOME/.rust_solaris/bin:$PATH
+          # Workaround for https://github.com/quinn-rs/quinn/issues/2218
+          export CARGO_HTTP_MULTIPLEXING=false
           # Unlike others, don't un-ignore stress tests, because they hang on Solaris
-          run: |
-            export PATH=$HOME/.rust_solaris/bin:$PATH
-            # Workaround for https://github.com/quinn-rs/quinn/issues/2218
-            export CARGO_HTTP_MULTIPLEXING=false
-            cargo build --locked --all-targets && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          cargo build --locked --all-targets && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          EOF
+          ssh solaris sh /tmp/ci.sh "$HOME/work/${GITHUB_WORKSPACE#"$(dirname "$RUNNER_WORKSPACE")"/}" < /dev/null
 
   test-illumos:
     name: test on illumos
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
-      - name: test on Illumos
+      - uses: useblacksmith/checkout@v1
+      - run: ln -sfn "$(dirname "$RUNNER_WORKSPACE")" "$HOME/work"
+      - name: start Illumos VM
         uses: vmactions/omnios-vm@v1
         with:
-          usesh: true
           mem: 4096
           copyback: false
-          prepare: |
-            pkg install gcc14 curl pkg-config glib2
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          run: |
-            . "$HOME/.cargo/env"
-            cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+      - name: test on Illumos
+        run: |
+          ssh omnios 'cat > /tmp/ci.sh' <<'EOF'
+          set -eu
+          cd "$1"
+          pkg install gcc14 curl pkg-config glib2
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          . "$HOME/.cargo/env"
+          cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          EOF
+          ssh omnios sh /tmp/ci.sh "$HOME/work/${GITHUB_WORKSPACE#"$(dirname "$RUNNER_WORKSPACE")"/}" < /dev/null
 
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [blacksmith-4vcpu-ubuntu-2604, blacksmith-6vcpu-macos-26, blacksmith-4vcpu-windows-2025]
         rust: [stable, beta]
         exclude:
-          - os: macos-latest
+          - os: blacksmith-6vcpu-macos-26
             rust: beta
-          - os: windows-latest
+          - os: blacksmith-4vcpu-windows-2025
             rust: beta
 
     runs-on: ${{ matrix.os }}
@@ -113,9 +132,9 @@ jobs:
         if: ${{ runner.os == 'macOS' }}
 
   test-aws-lc-rs:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Prevent feature unification from selecting *ring* as the crypto provider
@@ -129,9 +148,9 @@ jobs:
 
   wasm_test:
     name: test wasm32-unknown-unknown
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: dtolnay/rust-toolchain@stable
       - run: rustup target add wasm32-unknown-unknown
       - uses: actions/setup-node@v6
@@ -158,18 +177,18 @@ jobs:
       - run: cargo test --locked -p quinn-proto --target wasm32-unknown-unknown
 
   msrv:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       # Note that we must also update the README when changing the MSRV
       - uses: dtolnay/rust-toolchain@1.85.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --lib --all-features -p quinn-udp -p quinn-proto -p quinn
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -190,13 +209,13 @@ jobs:
           cargo clippy --locked -- -D warnings
 
   audit:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
     - uses: actions/checkout@v6
     - uses: EmbarkStudios/cargo-deny-action@v2
 
   test-android:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
 
     strategy:
       matrix:
@@ -260,7 +279,7 @@ jobs:
   features:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [blacksmith-4vcpu-ubuntu-2604, blacksmith-6vcpu-macos-26, blacksmith-4vcpu-windows-2025]
     runs-on: ${{ matrix.os }}
     env:
       RUSTFLAGS: -Dwarnings
