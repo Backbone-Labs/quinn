@@ -39,48 +39,62 @@ jobs:
 
             cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
 
+  # vmactions syncs $HOME/work into the VM and runs prepare/run from
+  # $GITHUB_WORKSPACE, but Blacksmith runners keep the workspace under
+  # $HOME/_work. Expose the workspace at $HOME/work so the sync finds it, and
+  # run the build over ssh from the synced path instead of prepare/run.
   test-solaris:
     name: test on solaris
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - uses: useblacksmith/checkout@v1
-      - name: test on Solaris
+      - run: ln -sfn "$(dirname "$RUNNER_WORKSPACE")" "$HOME/work"
+      - name: start Solaris VM
         uses: vmactions/solaris-vm@v1
         with:
           release: "11.4-gcc"
-          usesh: true
           mem: 4096
           copyback: false
-          prepare: |
-            source <(curl -s https://raw.githubusercontent.com/psumbera/solaris-rust/refs/heads/main/sh.rust-web-install)
-            echo "~~~~ rustc --version ~~~~"
-            rustc --version
-            echo "~~~~ Solaris-version ~~~~"
-            uname -a
+      - name: test on Solaris
+        run: |
+          ssh solaris 'cat > /tmp/ci.sh' <<'EOF'
+          set -eu
+          cd "$1"
+          source <(curl -s https://raw.githubusercontent.com/psumbera/solaris-rust/refs/heads/main/sh.rust-web-install)
+          echo "~~~~ rustc --version ~~~~"
+          rustc --version
+          echo "~~~~ Solaris-version ~~~~"
+          uname -a
+          export PATH=$HOME/.rust_solaris/bin:$PATH
+          # Workaround for https://github.com/quinn-rs/quinn/issues/2218
+          export CARGO_HTTP_MULTIPLEXING=false
           # Unlike others, don't un-ignore stress tests, because they hang on Solaris
-          run: |
-            export PATH=$HOME/.rust_solaris/bin:$PATH
-            # Workaround for https://github.com/quinn-rs/quinn/issues/2218
-            export CARGO_HTTP_MULTIPLEXING=false
-            cargo build --locked --all-targets && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          cargo build --locked --all-targets && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          EOF
+          ssh solaris sh /tmp/ci.sh "$HOME/work/${GITHUB_WORKSPACE#"$(dirname "$RUNNER_WORKSPACE")"/}" < /dev/null
 
   test-illumos:
     name: test on illumos
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - uses: useblacksmith/checkout@v1
-      - name: test on Illumos
+      - run: ln -sfn "$(dirname "$RUNNER_WORKSPACE")" "$HOME/work"
+      - name: start Illumos VM
         uses: vmactions/omnios-vm@v1
         with:
-          usesh: true
           mem: 4096
           copyback: false
-          prepare: |
-            pkg install gcc14 curl pkg-config glib2
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          run: |
-            . "$HOME/.cargo/env"
-            cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+      - name: test on Illumos
+        run: |
+          ssh omnios 'cat > /tmp/ci.sh' <<'EOF'
+          set -eu
+          cd "$1"
+          pkg install gcc14 curl pkg-config glib2
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          . "$HOME/.cargo/env"
+          cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked --manifest-path fuzz/Cargo.toml && cargo test --locked -p quinn-udp --benches
+          EOF
+          ssh omnios sh /tmp/ci.sh "$HOME/work/${GITHUB_WORKSPACE#"$(dirname "$RUNNER_WORKSPACE")"/}" < /dev/null
 
   test:
     strategy:
